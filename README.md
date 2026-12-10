@@ -96,7 +96,19 @@ SELECT * FROM v_latest_prices;
 SELECT * FROM v_price_changes ORDER BY checked_at DESC;
 ```
 
-## Playwright groundwork
+## Project structure
+
+```
+agent.py            tool-use loop for one product
+browser_tools.py    opens a page, returns its text and links
+monitor.py          all tasks -> checks -> PostgreSQL -> notification
+sql/schema.sql      price history table and views
+tests/              10 tests without LLM calls
+scripts/            install and remove the daily launchd job
+learning/           Playwright basics
+```
+
+## Learning experiments
 
 `learning/learn_playwright.py` covers the browser basics the agent builds on: CSS selectors, product detail, navigation by link text, pagination, screenshots, listing all 50 categories, the cheapest book in a category and parsing the stock count.
 
@@ -105,3 +117,12 @@ SELECT * FROM v_price_changes ORDER BY checked_at DESC;
 ## Stack
 
 Python 3.13, uv, Playwright, Anthropic API (Claude Haiku 5.5, tool use), PostgreSQL 17, macOS launchd.
+
+## Related projects
+
+Part of a series of automation projects for a manufacturing company, all with fictional data or test websites:
+
+- [invoice-data-pipeline](https://github.com/sebastianchodur/invoice-data-pipeline): reads PDF invoices with an LLM, validates them and loads them into PostgreSQL with a dashboard
+- [policy-rag-assistant](https://github.com/sebastianchodur/policy-rag-assistant): answers questions about internal policies with citations (RAG)
+- [lead-research-agents](https://github.com/sebastianchodur/lead-research-agents): three agents that read company websites and pick suitable customers
+- [offer-generator](https://github.com/sebastianchodur/offer-generator): turns a customer's request into a priced offer that a salesperson approves
