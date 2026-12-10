@@ -20,6 +20,7 @@ class Browser:
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(headless=headless)
         self.page = self._browser.new_page()
+        self.links_seen: dict[str, set[str]] = {}    # link text -> addresses, for the duplicate name check
 
     def close(self):
         self._browser.close()
@@ -45,6 +46,7 @@ class Browser:
             if not label or href in seen or urlparse(href).hostname not in ALLOWED_HOSTS:
                 continue
             seen.add(href)
+            self.links_seen.setdefault(label.lower(), set()).add(href.split("#")[0])
             links.append(f"- {label[:80]} -> {href}")
             if len(links) >= MAX_LINKS:
                 break
@@ -53,10 +55,13 @@ class Browser:
             f"TEXT STRÁNKY:\n{text[:MAX_TEXT]}\n\nODKAZY:\n" + "\n".join(links)
         )
 
-    def page_contains(self, url: str, needle: str) -> bool:
-        """Used to double-check the agent: is the reported price really on that page?"""
+    def page_contains(self, url: str, *needles: str) -> bool:
+        """Used to double-check the agent: are the reported price and the variant really on that page?"""
+        if urlparse(url).hostname not in ALLOWED_HOSTS:
+            return False
         try:
             self.page.goto(url, wait_until="domcontentloaded", timeout=20000)
-            return needle in self.page.locator("body").inner_text()
+            text = self.page.locator("body").inner_text()
+            return all(n in text for n in needles)
         except Exception:
             return False

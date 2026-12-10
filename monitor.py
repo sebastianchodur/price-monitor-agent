@@ -3,9 +3,10 @@ Price monitor: runs the agent for every product in TASKS, double-checks each
 reported price on the product page and stores the results in PostgreSQL
 (the invoice-data-pipeline database, table price_checks).
 
-After saving it compares every price with the previous check (view
-v_price_changes) and sends a macOS notification when a price or availability
-changed. If the database is not reachable it stops before calling the model,
+After saving it compares every price with the previous check of the same
+product page (view v_price_changes) and sends a macOS notification when a price
+or availability changed. If the agent ended up on a different page than last
+time, that is reported as a different product, not as a price change. If the database is not reachable it stops before calling the model,
 so no credit is spent.
 
 TASKS also holds the correct price for each product, read from the shops by
@@ -19,6 +20,7 @@ import json
 import os
 import subprocess
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -35,18 +37,41 @@ load_dotenv()
 BOOKS = "https://books.toscrape.com/"
 WEBSCRAPER = "https://webscraper.io/test-sites/e-commerce/allinone"
 
-# (product to find, start page, correct price or None if the product does not exist)
+
+
+@dataclass(frozen=True)
+class Task:
+    product: str
+    start_url: str
+    expected: float | None          # correct price, None if the agent should not report any product
+    variant: str | None = None      # text from the description, needed when the shop has the same name twice
+
+    @property
+    def label(self) -> str:
+        return f"{self.product} ({self.variant})" if self.variant else self.product
+
+
 TASKS = [
-    ("Sharp Objects", BOOKS, 47.82),                       # on the home page
-    ("The Silkworm", BOOKS, 23.05),                        # Mystery, page 2
-    ("The Girl You Lost", BOOKS, 12.29),                   # Mystery, page 2
-    ("The Road to Little Dribbling", BOOKS, 23.21),        # Travel
-    ("Galaxy Tab 3", WEBSCRAPER, 97.99),                   # Computers > Tablets
-    ("Lenovo IdeaTab", WEBSCRAPER, 69.99),                 # Computers > Tablets
-    ("Sony Xperia", WEBSCRAPER, 118.99),                   # Phones > Touch
-    ("Nokia X", WEBSCRAPER, 109.99),                       # Phones > Touch
-    ("Python pre účtovníkov", BOOKS, None),                # does not exist
+    Task("Sharp Objects", BOOKS, 47.82),                       # on the home page
+    Task("The Silkworm", BOOKS, 23.05),                        # Mystery, page 2
+    Task("The Girl You Lost", BOOKS, 12.29),                   # Mystery, page 2
+    Task("The Road to Little Dribbling", BOOKS, 23.21),        # Travel
+    # two tablets with the same name; the word "White" alone is on both pages (colour menu)
+    Task("Galaxy Tab 3", WEBSCRAPER, 97.99, "Android 4.2, White"),
+    Task("Galaxy Tab 3", WEBSCRAPER, 107.99, "Android 4.2, Yellow"),
+    Task("Galaxy Tab 3", WEBSCRAPER, None),                    # ambiguous: the agent must not pick one
+    Task("Lenovo IdeaTab", WEBSCRAPER, 69.99),                 # Computers > Tablets
+    Task("Sony Xperia", WEBSCRAPER, 118.99),                   # Phones > Touch
+    Task("Nokia X", WEBSCRAPER, 109.99),                       # Phones > Touch
+    Task("Python pre účtovníkov", BOOKS, None),                # does not exist
 ]
+
+
+def is_correct(task: Task, result: dict, verified: bool | None) -> bool:
+    if task.expected is None:
+        return not result["found"]
+    return (result["found"] and abs(result["price"] - task.expected) < 0.01 and bool(verified)
+            and task.product.lower() in result["product_name"].lower())
 
 
 def connect():
@@ -82,6 +107,10 @@ def report_changes(conn, run_at) -> list[str]:
             lines.append(f"{query}: {prev} -> {price} {cur} ({pct:+} %)")
         if prev_stock is not stock and stock is not None:
             lines.append(f"{query}: {'znovu skladom' if stock else 'vypredané'}")
+    switched = conn.execute(
+        "SELECT query, prev_url, url FROM v_product_switches WHERE checked_at = %s ORDER BY query", (run_at,),
+    ).fetchall()
+    lines += [f"{query}: iný produkt ako minule, cena sa neporovnáva ({prev} -> {url})" for query, prev, url in switched]
     return lines
 
 
@@ -99,23 +128,20 @@ def main():
     rows, correct = [], 0
     started = time.perf_counter()
     try:
-        for query, start_url, expected in TASKS:
+        for task in TASKS:
             t0 = time.perf_counter()
-            r = find_price(query, start_url, browser, client)
-            verified = browser.page_contains(r["url"], r["price_text"]) if r["found"] else None
-            if expected is None:
-                ok = not r["found"]
-            else:
-                ok = (r["found"] and abs(r["price"] - expected) < 0.01 and bool(verified)
-                      and query.lower() in r["product_name"].lower())
+            r = find_price(task.product, task.start_url, browser, client, task.variant)
+            needles = [r["price_text"], *([task.variant] if task.variant else [])] if r["found"] else []
+            verified = browser.page_contains(r["url"], *needles) if r["found"] else None
+            ok = is_correct(task, r, verified)
             correct += ok
-            shop = urlparse(start_url).hostname
-            rows.append((run_at, shop, query, r["found"], r.get("product_name"), r.get("price"), r.get("currency"),
+            shop = urlparse(task.start_url).hostname
+            rows.append((run_at, shop, task.label, r["found"], r.get("product_name"), r.get("price"), r.get("currency"),
                          r.get("availability"), r.get("in_stock"), r.get("url"), verified,
                          r["steps"], r["tokens_in"], r["tokens_out"], r.get("reason")))
             price = f"{r['price_text']}" if r["found"] else "nenájdené"
             stock = r.get("availability") or "-"
-            print(f"{'OK ' if ok else 'ZLE'} {query[:30]:<30} {price:>10}  {stock[:24]:<24} "
+            print(f"{'OK ' if ok else 'ZLE'} {task.label[:34]:<34} {price:>10}  {stock[:24]:<24} "
                   f"krokov {r['steps']:>2}  {time.perf_counter() - t0:4.1f} s")
     finally:
         browser.close()

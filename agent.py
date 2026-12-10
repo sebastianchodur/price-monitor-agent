@@ -27,6 +27,8 @@ SYSTEM = (
     "tablet -> Tablets), a otvor ju. Ak tam nie je, skús stránkovanie (next) a potom ďalšiu pravdepodobnú kategóriu. "
     "Celý katalóg stranu po strane neprechádzaj. "
     "Hlás len produkt, ktorého názov zodpovedá hľadanému; podobný produkt s iným názvom nie je ten istý. "
+    "Obchod môže mať viac produktov s rovnakým názvom, ktoré sa líšia popisom (farba, veľkosť). "
+    "Ak zadanie uvádza variant, vyber produkt, ktorého popis ho obsahuje; ponuka farieb na výber nie je popis. "
     "Cenu a dostupnosť ber z detailu produktu. Keď produkt nájdeš, zavolaj report_price. "
     "Ak ho nenájdeš ani v 2 až 3 najpravdepodobnejších kategóriách, zavolaj not_found. "
     "Nič si nevymýšľaj: cenu prepíš presne tak, ako je na stránke."
@@ -61,7 +63,7 @@ TOOLS = [
     },
     {
         "name": "not_found",
-        "description": "Produkt sa nepodarilo nájsť.",
+        "description": "Produkt sa nepodarilo nájsť alebo sa nedá jednoznačne určiť.",
         "input_schema": {
             "type": "object",
             "properties": {"reason": {"type": "string"}},
@@ -92,10 +94,22 @@ def forget_old_pages(messages: list) -> None:
                 part["content"] = f"{url}\n[stránka už spracovaná]"
 
 
-def find_price(product: str, start_url: str, browser: Browser, client: anthropic.Anthropic) -> dict:
+def same_name(links_seen: dict[str, set[str]], *names: str) -> list[str]:
+    """Addresses of different products sharing the name, or an empty list if the name is unique."""
+    for name in names:
+        urls = links_seen.get(name.strip().lower(), set())
+        if len(urls) > 1:
+            return sorted(urls)
+    return []
+
+
+def find_price(product: str, start_url: str, browser: Browser, client: anthropic.Anthropic,
+               variant: str | None = None) -> dict:
+    wanted = f"„{product}“" + (f", variant s popisom „{variant}“," if variant else "")
+    browser.links_seen.clear()
     messages = [{
         "role": "user",
-        "content": f"Nájdi produkt „{product}“ v e-shope a zisti jeho cenu a dostupnosť.\n\n" + browser.open(start_url),
+        "content": f"Nájdi produkt {wanted} v e-shope a zisti jeho cenu a dostupnosť.\n\n" + browser.open(start_url),
     }]
     tokens_in = tokens_out = 0
     pages = [start_url]
@@ -117,6 +131,11 @@ def find_price(product: str, start_url: str, browser: Browser, client: anthropic
         results = []
         for call in calls:
             if call.name == "report_price":
+                # decided in code: told only in the prompt, the model picked one of the products anyway
+                duplicates = [] if variant else same_name(browser.links_seen, product, call.input["product_name"])
+                if duplicates:
+                    return {"found": False, "reason": "nejednoznačné, rovnaký názov majú: " + ", ".join(duplicates),
+                            "steps": step, "pages": pages, "tokens_in": tokens_in, "tokens_out": tokens_out}
                 return {"found": True, **call.input, "steps": step, "pages": pages,
                         "tokens_in": tokens_in, "tokens_out": tokens_out}
             if call.name == "not_found":

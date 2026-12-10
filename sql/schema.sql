@@ -21,8 +21,9 @@ CREATE TABLE IF NOT EXISTS price_checks (
 
 CREATE INDEX IF NOT EXISTS price_checks_query_time ON price_checks (query, checked_at);
 
--- Every check compared with the previous successful check of the same product.
--- LAG() looks one row back within each product, ordered by time.
+-- Every check compared with the previous successful check of the same product page.
+-- LAG() looks one row back within each page, ordered by time. The page (url) identifies
+-- the product: a shop can sell two products with the same name at different prices.
 CREATE OR REPLACE VIEW v_price_changes AS
 WITH ordered AS (
     SELECT
@@ -32,7 +33,7 @@ WITH ordered AS (
         LAG(checked_at) OVER w AS prev_checked_at
     FROM price_checks
     WHERE found AND price_verified
-    WINDOW w AS (PARTITION BY query ORDER BY checked_at)
+    WINDOW w AS (PARTITION BY url ORDER BY checked_at)
 )
 SELECT
     query, shop, prev_checked_at, checked_at, currency,
@@ -44,10 +45,19 @@ FROM ordered
 WHERE prev_price IS NOT NULL
   AND (price <> prev_price OR in_stock IS DISTINCT FROM prev_in_stock);
 
--- Latest known price of every product.
+-- Checks where the same search ended on a different page than last time.
+CREATE OR REPLACE VIEW v_product_switches AS
+WITH ordered AS (
+    SELECT query, checked_at, url, LAG(url) OVER (PARTITION BY query ORDER BY checked_at) AS prev_url
+    FROM price_checks
+    WHERE found AND price_verified
+)
+SELECT query, checked_at, prev_url, url FROM ordered WHERE url <> prev_url;
+
+-- Latest known price of every product page.
 CREATE OR REPLACE VIEW v_latest_prices AS
-SELECT DISTINCT ON (query)
-    query, shop, product_name, price, currency, availability, in_stock, checked_at
+SELECT DISTINCT ON (url)
+    query, shop, product_name, price, currency, availability, in_stock, checked_at, url
 FROM price_checks
 WHERE found AND price_verified
-ORDER BY query, checked_at DESC;
+ORDER BY url, checked_at DESC;
